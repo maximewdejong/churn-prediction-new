@@ -148,3 +148,45 @@ Status is either **Decided** (both partners agree) or **Proposed** (waiting for 
 - **Open:**
   - On test, the share of flagged users is about 1.3 times the validation share (LR 56% vs 42%, boosting 47% vs 36%), consistent with test users being more active. The real test score may differ from validation.
   - Ideas to improve: longer windows (drop the 11 Oct cutoff to allow 14-day windows), features about each user's longer history.
+
+---
+
+## 2026-12-05 — First Kaggle submissions (public leaderboard)
+**Status:** Result
+
+| File | Validation BA (10 Nov) | Kaggle public score | Gap | Share flagged on test |
+|---|---|---|---|---|
+| `logistic_regression.csv` | 0.647 | **0.618** | −0.029 | 56% |
+| `gradient_boosting.csv` | 0.649 | **0.631** | −0.018 | 47% |
+
+- **Reading:**
+  - Both scores are a little below validation, as expected after the activity shift between validation and test (notebook 02).
+  - Logistic regression drops more. It also flags more test users (56% vs 42% on validation), so the threshold that was best on 10 Nov is probably too low for the more active test users.
+- **Caution on noise:** test has about 2,900 users, so at 4–5% churn there are only about 130 churners, and the public leaderboard uses just part of them. With so few churners, one score can move by a few points by chance. The 1.3-point gap between the two models is within that noise. Do not tune on the public score.
+- **Open:**
+  - Which two submissions to select as final before the deadline (10 Dec).
+  - Whether to improve features (14-day windows, longer-history features) and/or make the threshold more robust to the activity shift.
+
+---
+
+## 2026-12-05 — Improvements tested (notebook 04): adopt 14-day windows
+**Status:** Decided (Maxime), Keo to review
+
+All three ideas were tested on our time-based folds, with validation on the same 10 Nov rows, never by trying them on Kaggle.
+
+| Run (validation 10 Nov) | LR BA | Boosting BA | Boosting AUC |
+|---|---|---|---|
+| v1: 7-day window, cutoffs 11/21/31 Oct (notebook 03) | 0.647 | 0.649 | 0.691 |
+| v1: 7-day window, cutoffs 21/31 Oct only (control) | 0.643 | 0.642 | 0.681 |
+| **v2: 14-day window, cutoffs 21/31 Oct** | **0.659** | **0.667** | **0.719** |
+| v3: v2 + 4 history features | 0.657 | 0.665 | 0.714 |
+
+1. **14-day windows: adopted.** They add about 1.5–2 points of balanced accuracy and 0.02–0.03 AUC for every model except the single tree. The control run shows the gain comes from the longer window, not from dropping 11 Oct. **This replaces Scheme B's 11 Oct cutoff:** training cutoffs are now 21 + 31 Oct (2,269 churners with 10 Nov), and fold A is train 21 Oct → check 31 Oct.
+2. **History features (week-over-week songs, plan changes and submitted downgrades/upgrades over 20 days): rejected.** No gain. The 14-day counts already carry this information.
+3. **Same-share threshold: rejected.** No consistent gain: sometimes ±0.02, and within 0.001 for the submitted models. We keep the simpler probability threshold chosen on 10 Nov.
+
+- **New submissions:** `submissions/v2_logistic_regression.csv` (C = 0.1, threshold 0.52, 43% of test flagged) and `submissions/v2_gradient_boosting.csv` (100 rounds, 15 leaves, threshold 0.42, 54% flagged).
+- **Open:**
+  - Kaggle public scores of the v2 files.
+  - Whether an even longer window (up to 20 days, the most every cutoff from 21 Oct has) helps further.
+  - Notebook 01's Scheme B description is now partly outdated. The decision log is the reference, and notebook 04 explains the change.

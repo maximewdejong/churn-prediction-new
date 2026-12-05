@@ -4,6 +4,8 @@ import pandas as pd
 
 WINDOW_DAYS = 7          # main window; must fit in the 10 days of history before 11 Oct
 MAX_RECENCY_DAYS = 10    # longest gap we can observe at every cutoff (11 Oct has 10 days)
+HISTORY_DAYS = 20        # longest history every cutoff has when the first cutoff is 21 Oct
+WEEK_DAYS = 7
 TEST_CUTOFF = "2018-11-20"
 ANONYMOUS_TEST_ID = "1261737"  # logged-out bucket, predicted 0 (see DECISION_LOG.md)
 FEATURE_EVENT_COLUMNS = ["userId", "time", "page", "level", "registration", "sessionId"]
@@ -33,6 +35,23 @@ FEATURE_COLUMNS = (
     + list(RATE_PAGES.values())
     + ["paid", "plan_changed", "days_since_registration"]
 )
+# Extra features that need HISTORY_DAYS of history (so only with cutoffs from 21 Oct on).
+HISTORY_COUNT_COLUMNS = ["downgrades_submitted_20d", "upgrades_submitted_20d"]
+HISTORY_COLUMNS = ["songs_week_over_week", "plan_changed_20d"] + HISTORY_COUNT_COLUMNS
+
+# Feature set versions compared in notebook 04 (v1 = the version of notebooks 02-03).
+FEATURE_VERSIONS = {
+    "v1: 7-day window": {"window_days": 7, "recency_days": 10, "with_history": False},
+    "v2: 14-day window": {"window_days": 14, "recency_days": 14, "with_history": False},
+    "v3: 14-day window + history": {"window_days": 14, "recency_days": 14, "with_history": True},
+}
+
+
+def feature_columns(with_history=False):
+    """List of model features for a version (with or without the history features)."""
+    if with_history:
+        return FEATURE_COLUMNS + HISTORY_COLUMNS
+    return FEATURE_COLUMNS
 
 
 def events_in_window(events, cutoff, days):
@@ -56,9 +75,9 @@ def activity_features(window):
     return pd.DataFrame({"songs": songs, "active_days": active_days, "sessions": sessions})
 
 
-def recency_feature(events, cutoff):
-    """Days since each user's last event, capped at MAX_RECENCY_DAYS so every cutoff can see it."""
-    recent = events_in_window(events, cutoff, MAX_RECENCY_DAYS)
+def recency_feature(events, cutoff, recency_days=MAX_RECENCY_DAYS):
+    """Days since each user's last event, looking back at most `recency_days` days."""
+    recent = events_in_window(events, cutoff, recency_days)
     last_event = recent.groupby("userId")["time"].max()
     return (cutoff - last_event).dt.total_seconds() / 86400
 
@@ -76,10 +95,32 @@ def account_features(events, cutoff, window):
     return account
 
 
-def features_at_cutoff(events, user_ids, cutoff):
+def history_features(events, cutoff):
+    """Week-over-week listening trend, and plan changes over the last HISTORY_DAYS days."""
+    last_week = events_in_window(events, cutoff, WEEK_DAYS)
+    two_weeks = events_in_window(events, cutoff, 2 * WEEK_DAYS)
+    songs_last_week = (last_week["page"] == "NextSong").groupby(last_week["userId"]).sum()
+    songs_two_weeks = (two_weeks["page"] == "NextSong").groupby(two_weeks["userId"]).sum()
+    songs_week_before = songs_two_weeks.sub(songs_last_week, fill_value=0)
+
+    history = events_in_window(events, cutoff, HISTORY_DAYS)
+    submitted = count_pages(history, ["Submit Downgrade", "Submit Upgrade"])
+    table = pd.DataFrame({
+        # Two full weeks contain the same weekdays, so this ratio is weekday-safe. +1 avoids /0.
+        "songs_week_over_week": (songs_last_week.reindex(songs_two_weeks.index, fill_value=0) + 1)
+                                / (songs_week_before + 1),
+        "plan_changed_20d": (history.groupby("userId")["level"].nunique() > 1).astype(int),
+    })
+    table["downgrades_submitted_20d"] = submitted["Submit Downgrade"]
+    table["upgrades_submitted_20d"] = submitted["Submit Upgrade"]
+    return table
+
+
+def features_at_cutoff(events, user_ids, cutoff, window_days=WINDOW_DAYS,
+                       recency_days=MAX_RECENCY_DAYS, with_history=False):
     """Build the full feature row for each user in `user_ids` at one cutoff."""
     cutoff = pd.Timestamp(cutoff)
-    window = events_in_window(events, cutoff, WINDOW_DAYS)
+    window = events_in_window(events, cutoff, window_days)
 
     table = pd.DataFrame(index=pd.Index(user_ids, name="userId"))
     # Users with no event in the window had zero activity, not missing activity.
@@ -91,17 +132,21 @@ def features_at_cutoff(events, user_ids, cutoff):
     for page, column in RATE_PAGES.items():
         table[column] = rate_counts[page] / (table["songs"] + 1)  # +1 avoids dividing by zero
 
-    recency = recency_feature(events, cutoff).reindex(table.index)
-    table["days_since_last_event"] = recency.fillna(MAX_RECENCY_DAYS)
+    recency = recency_feature(events, cutoff, recency_days).reindex(table.index)
+    table["days_since_last_event"] = recency.fillna(recency_days)
     table = table.join(account_features(events, cutoff, window))
-    return table[FEATURE_COLUMNS]
+    if with_history:
+        # No events in the history window: no change, no submissions, steady trend (1).
+        table = table.join(history_features(events, cutoff)).fillna(0)
+        table["songs_week_over_week"] = table["songs_week_over_week"].replace(0, 1)
+    return table[feature_columns(with_history)]
 
 
-def build_feature_table(events, labels):
+def build_feature_table(events, labels, **version):
     """Features for every (user, cutoff) row of the labels table, with the churn label attached."""
     tables = []
     for cutoff, rows in labels.groupby("cutoff"):
-        features = features_at_cutoff(events, rows["userId"], cutoff)
+        features = features_at_cutoff(events, rows["userId"], cutoff, **version)
         features = features.reset_index()
         features["cutoff"] = cutoff
         features["churn"] = rows["churn"].to_numpy()  # same user order as rows["userId"]
@@ -109,8 +154,8 @@ def build_feature_table(events, labels):
     return pd.concat(tables, ignore_index=True)
 
 
-def build_test_features(test_events):
+def build_test_features(test_events, **version):
     """Features at the test cutoff for every real test user (the anonymous id is left out)."""
     real_users = test_events.loc[test_events["userId"] != ANONYMOUS_TEST_ID, "userId"].unique()
-    features = features_at_cutoff(test_events, real_users, TEST_CUTOFF)
+    features = features_at_cutoff(test_events, real_users, TEST_CUTOFF, **version)
     return features.reset_index()

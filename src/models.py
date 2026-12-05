@@ -10,7 +10,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 
-from src.features import ANONYMOUS_TEST_ID, COUNT_COLUMNS, FEATURE_COLUMNS
+from src.features import ANONYMOUS_TEST_ID, COUNT_COLUMNS, FEATURE_COLUMNS, HISTORY_COUNT_COLUMNS
 
 SEED = 42
 THRESHOLDS = np.arange(0.01, 1.0, 0.01)
@@ -33,12 +33,14 @@ def split_fold(features, train_cutoffs, check_cutoff):
     return train, check
 
 
-def make_logistic(c_value):
+def make_logistic(c_value, columns=FEATURE_COLUMNS):
     """Logistic regression: log1p on skewed counts, then standardise, then fit."""
-    other_columns = [c for c in FEATURE_COLUMNS if c not in COUNT_COLUMNS]
+    all_counts = COUNT_COLUMNS + HISTORY_COUNT_COLUMNS
+    count_columns = [c for c in columns if c in all_counts]
+    other_columns = [c for c in columns if c not in all_counts]
     log_counts = ColumnTransformer([
         # one-to-one keeps the column names, so we can label the coefficients later.
-        ("log_counts", FunctionTransformer(np.log1p, feature_names_out="one-to-one"), COUNT_COLUMNS),
+        ("log_counts", FunctionTransformer(np.log1p, feature_names_out="one-to-one"), count_columns),
         ("other", "passthrough", other_columns),
     ])
     return Pipeline([
@@ -69,11 +71,11 @@ def make_boosting(rounds, leaves):
                                           class_weight="balanced", random_state=SEED)
 
 
-def candidate_models():
+def candidate_models(columns=FEATURE_COLUMNS):
     """Every (family, settings, model) combination tried on fold A."""
     candidates = []
     for c_value in LOGISTIC_C:
-        candidates.append(("logistic regression", f"C={c_value}", make_logistic(c_value)))
+        candidates.append(("logistic regression", f"C={c_value}", make_logistic(c_value, columns)))
     for depth in TREE_DEPTHS:
         candidates.append(("decision tree", f"depth={depth}", make_tree(depth)))
     for depth in FOREST_DEPTHS:
@@ -111,10 +113,16 @@ def score(y_true, scores, threshold):
     }
 
 
-def fit_and_predict(model, train, check):
+def fit_and_predict(model, train, check, columns=FEATURE_COLUMNS):
     """Fit on the train rows and return the churn probability of each check row."""
-    model.fit(train[FEATURE_COLUMNS], train["churn"])
-    return model.predict_proba(check[FEATURE_COLUMNS])[:, 1]
+    model.fit(train[columns], train["churn"])
+    return model.predict_proba(check[columns])[:, 1]
+
+
+def threshold_for_share(scores, share):
+    """Threshold that flags the given share of rows (the highest-scored ones)."""
+    # Used when the score level shifts between periods but the share of churners should not.
+    return np.quantile(scores, 1 - share)
 
 
 def make_submission(test_features, test_scores, threshold, submission_template):
@@ -125,3 +133,33 @@ def make_submission(test_features, test_scores, threshold, submission_template):
     submission.loc[submission["id"] == ANONYMOUS_TEST_ID, "target"] = 0
     submission["target"] = submission["target"].astype(int)
     return submission
+
+
+def choose_settings(train, check, columns):
+    """Fold A: for each model family, keep the settings with the best balanced accuracy."""
+    rows = []
+    for family, settings, model in candidate_models(columns):
+        probabilities = fit_and_predict(model, train, check, columns)
+        threshold, result = best_threshold(check["churn"], probabilities)
+        share = (probabilities >= threshold).mean()
+        rows.append({"family": family, "settings": settings, "balanced_accuracy": result,
+                     "threshold": threshold, "share_flagged": share})
+    table = pd.DataFrame(rows)
+    return table.loc[table.groupby("family")["balanced_accuracy"].idxmax()].set_index("family")
+
+
+def compare_thresholds(train, check, columns, chosen):
+    """Fold B: score each chosen model with three ways of setting the threshold."""
+    rows = []
+    for family, settings, model in candidate_models(columns):
+        if chosen.loc[family, "settings"] != settings:
+            continue
+        probabilities = fit_and_predict(model, train, check, columns)
+        best_value, best_result = best_threshold(check["churn"], probabilities)
+        fixed = score(check["churn"], probabilities, chosen.loc[family, "threshold"])
+        share_value = threshold_for_share(probabilities, chosen.loc[family, "share_flagged"])
+        same_share = score(check["churn"], probabilities, share_value)
+        rows.append({"family": family, "settings": settings, "auc": fixed["auc"],
+                     "BA best threshold": best_result, "BA fold-A threshold": fixed["balanced_accuracy"],
+                     "BA fold-A share": same_share["balanced_accuracy"], "threshold": best_value})
+    return pd.DataFrame(rows).set_index("family")
