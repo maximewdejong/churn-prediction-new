@@ -190,3 +190,45 @@ All three ideas were tested on our time-based folds, with validation on the same
   - Kaggle public scores of the v2 files.
   - Whether an even longer window (up to 20 days, the most every cutoff from 21 Oct has) helps further.
   - Notebook 01's Scheme B description is now partly outdated. The decision log is the reference, and notebook 04 explains the change.
+
+---
+
+## 2026-12-05 — Event order: trigger pages (notebook 05)
+**Status:** Decided (Maxime), Keo to review
+
+- **Finding:** Users only ever reach `Cancel` right after one of four pages:
+
+  | Page | Times right before Cancel | Share of visits followed by Cancel (before 21 Oct) |
+  |---|---|---|
+  | Downgrade | 1,788 | 1.39% |
+  | Roll Advert | 1,300 | 0.47% |
+  | Settings | 714 | 0.74% |
+  | Thumbs Down | 469 | 0.30% |
+
+  Each visit to these pages is a "chance" to cancel, which explains why active users churn more.
+- **Decision:** Feature version **v4** = v2 plus three features:
+  - `trigger_risk`: the 14-day count of each trigger page × its rate, summed
+  - `adverts` and `thumbs_down`: 14-day raw counts
+  - The rates are estimated only on events before 21 Oct and are reused unchanged for test, so there is no leakage.
+- **Results (10 Nov):**
+
+  | Model | v2 BA | v4 BA |
+  |---|---|---|
+  | logistic regression | 0.659 | 0.662 |
+  | decision tree | 0.635 (depth 3) | **0.660** (depth 4) |
+  | random forest | 0.663 | 0.660 |
+  | gradient boosting | 0.667 | 0.668 |
+
+  - `trigger_risk` is the strongest single feature (AUC 0.694, and 0.601 among users with similar activity, vs 0.550 for sessions).
+  - The strong models gain little, because they already used the same pages. The small tree gains 2.5 points.
+- **Rejected order signals (AUC among users with similar activity ≈ 0.47–0.555):**
+  - song skips: none exist, every song plays fully
+  - how sessions end; advert then logout; thumbs down then session end
+  - gaps between sessions; last session vs average
+  - night listening; platform
+  - songs per session; session length
+- **Conclusion:** We are close to the ceiling of this data (AUC about 0.72). Cancelling is a rare random step per trigger visit, so further feature work is unlikely to gain more than a point.
+- **New submissions:** `submissions/v4_logistic_regression.csv` (C = 0.01, threshold 0.47, 50% flagged) and `submissions/v4_gradient_boosting.csv` (100 rounds, 15 leaves, threshold 0.41, 54% flagged).
+- **Open:**
+  - Kaggle public scores of v2 and v4 (please record the exact numbers).
+  - Final choice of 2 submissions before 10 Dec.

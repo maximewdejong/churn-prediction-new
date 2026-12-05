@@ -1,6 +1,7 @@
 """Helpers for notebook 01: describe the data and compare churners with non-churners."""
 
 import pandas as pd
+from sklearn.metrics import roc_auc_score
 
 LOOKBACK_DAYS = 7  # must fit in the 10 days of history before the 11 Oct cutoff
 PAGES_TO_COMPARE = [
@@ -73,3 +74,21 @@ def pages_with_missing_song(events):
     """Count events per page where song, artist and length are all missing."""
     all_missing = events[SONG_COLUMNS].isna().all(axis=1)
     return events.loc[all_missing, "page"].value_counts()
+
+
+def page_before(events, target_page):
+    """Count which page each user visited right before `target_page`."""
+    ordered = events.sort_values(["userId", "time"])
+    previous_page = ordered.groupby("userId")["page"].shift(1)
+    return previous_page[ordered["page"] == target_page].value_counts()
+
+
+def auc_within_activity(table, column, activity_column="sessions", groups=4):
+    """Average AUC of `column` inside groups of similar activity (to see signal beyond activity)."""
+    # rank first so ties don't break qcut; each group gets the same number of rows
+    group = pd.qcut(table[activity_column].rank(method="first"), groups, labels=False)
+    aucs = []
+    for value in range(groups):
+        rows = table[group == value]
+        aucs.append(roc_auc_score(rows["churn"], rows[column]))
+    return sum(aucs) / len(aucs)

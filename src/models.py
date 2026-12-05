@@ -10,7 +10,8 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 
-from src.features import ANONYMOUS_TEST_ID, COUNT_COLUMNS, FEATURE_COLUMNS, HISTORY_COUNT_COLUMNS
+from src.features import (ANONYMOUS_TEST_ID, COUNT_COLUMNS, FEATURE_COLUMNS, HISTORY_COUNT_COLUMNS,
+                          TRIGGER_COLUMNS)
 
 SEED = 42
 THRESHOLDS = np.arange(0.01, 1.0, 0.01)
@@ -35,7 +36,7 @@ def split_fold(features, train_cutoffs, check_cutoff):
 
 def make_logistic(c_value, columns=FEATURE_COLUMNS):
     """Logistic regression: log1p on skewed counts, then standardise, then fit."""
-    all_counts = COUNT_COLUMNS + HISTORY_COUNT_COLUMNS
+    all_counts = COUNT_COLUMNS + HISTORY_COUNT_COLUMNS + TRIGGER_COLUMNS  # all skewed, so log1p
     count_columns = [c for c in columns if c in all_counts]
     other_columns = [c for c in columns if c not in all_counts]
     log_counts = ColumnTransformer([

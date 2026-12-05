@@ -39,19 +39,49 @@ FEATURE_COLUMNS = (
 HISTORY_COUNT_COLUMNS = ["downgrades_submitted_20d", "upgrades_submitted_20d"]
 HISTORY_COLUMNS = ["songs_week_over_week", "plan_changed_20d"] + HISTORY_COUNT_COLUMNS
 
-# Feature set versions compared in notebook 04 (v1 = the version of notebooks 02-03).
+# Users only ever reach "Cancel" from these pages (notebook 05), so they are churn "triggers".
+TRIGGER_PAGES = ["Downgrade", "Settings", "Roll Advert", "Thumbs Down"]
+TRIGGER_RATES_UNTIL = "2018-10-21"  # estimate trigger rates only before the first training cutoff
+TRIGGER_COLUMNS = ["trigger_risk", "adverts", "thumbs_down"]
+
+# Feature set versions (v1 = notebooks 02-03, v2/v3 = notebook 04, v4 = notebook 05).
 FEATURE_VERSIONS = {
-    "v1: 7-day window": {"window_days": 7, "recency_days": 10, "with_history": False},
-    "v2: 14-day window": {"window_days": 14, "recency_days": 14, "with_history": False},
-    "v3: 14-day window + history": {"window_days": 14, "recency_days": 14, "with_history": True},
+    "v1: 7-day window": {"window_days": 7, "recency_days": 10,
+                         "with_history": False, "with_triggers": False},
+    "v2: 14-day window": {"window_days": 14, "recency_days": 14,
+                          "with_history": False, "with_triggers": False},
+    "v3: 14-day window + history": {"window_days": 14, "recency_days": 14,
+                                    "with_history": True, "with_triggers": False},
+    "v4: 14-day window + triggers": {"window_days": 14, "recency_days": 14,
+                                     "with_history": False, "with_triggers": True},
 }
 
 
-def feature_columns(with_history=False):
-    """List of model features for a version (with or without the history features)."""
+def feature_columns(with_history=False, with_triggers=False, **other_settings):
+    """List of model features for a version; extra settings (window sizes) are ignored here."""
+    columns = list(FEATURE_COLUMNS)
     if with_history:
-        return FEATURE_COLUMNS + HISTORY_COLUMNS
-    return FEATURE_COLUMNS
+        columns += HISTORY_COLUMNS
+    if with_triggers:
+        columns += TRIGGER_COLUMNS
+    return columns
+
+
+def cancel_rates(events, until=TRIGGER_RATES_UNTIL):
+    """For each trigger page, the share of visits directly followed by "Cancel" (events before `until`)."""
+    early = events[events["time"] < pd.Timestamp(until)].sort_values(["userId", "time"])
+    next_page = early.groupby("userId")["page"].shift(-1)
+    followed_by_cancel = (next_page == "Cancel").groupby(early["page"]).mean()
+    return followed_by_cancel.reindex(TRIGGER_PAGES)
+
+
+def trigger_features(window, trigger_rates):
+    """Expected chance of reaching Cancel from recent trigger-page visits, plus two raw counts."""
+    counts = count_pages(window, TRIGGER_PAGES)
+    # Each visit to a trigger page is a "chance" to cancel; weight it by how often it leads there.
+    risk = (counts * trigger_rates).sum(axis=1)
+    return pd.DataFrame({"trigger_risk": risk, "adverts": counts["Roll Advert"],
+                         "thumbs_down": counts["Thumbs Down"]})
 
 
 def events_in_window(events, cutoff, days):
@@ -116,8 +146,8 @@ def history_features(events, cutoff):
     return table
 
 
-def features_at_cutoff(events, user_ids, cutoff, window_days=WINDOW_DAYS,
-                       recency_days=MAX_RECENCY_DAYS, with_history=False):
+def features_at_cutoff(events, user_ids, cutoff, window_days=WINDOW_DAYS, recency_days=MAX_RECENCY_DAYS,
+                       with_history=False, with_triggers=False, trigger_rates=None):
     """Build the full feature row for each user in `user_ids` at one cutoff."""
     cutoff = pd.Timestamp(cutoff)
     window = events_in_window(events, cutoff, window_days)
@@ -139,7 +169,9 @@ def features_at_cutoff(events, user_ids, cutoff, window_days=WINDOW_DAYS,
         # No events in the history window: no change, no submissions, steady trend (1).
         table = table.join(history_features(events, cutoff)).fillna(0)
         table["songs_week_over_week"] = table["songs_week_over_week"].replace(0, 1)
-    return table[feature_columns(with_history)]
+    if with_triggers:
+        table = table.join(trigger_features(window, trigger_rates)).fillna(0)
+    return table[feature_columns(with_history, with_triggers)]
 
 
 def build_feature_table(events, labels, **version):
