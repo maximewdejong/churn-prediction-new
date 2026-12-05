@@ -80,3 +80,42 @@ Status is either **Decided** (both partners agree) or **Proposed** (waiting for 
   2. Leave this id out of feature building and out of any comparison between train and test.
 - **Why:** Its features (650k events, mostly `Home` and `Login`) look nothing like any training user, so a model prediction for it would be meaningless.
 - **Open:** None. It is one row out of 2,904, so its effect on the score is tiny either way.
+
+---
+
+## 2026-12-05 — Feature set (v1): one shared table, preprocessing per model
+**Status:** Decided (Maxime), Keo to review
+
+- **Decision:** `src/features.py` builds 18 features per (user, cutoff) from events in the **last 7 days** (recency: last 10 days) before the cutoff:
+  - activity: songs, active days, sessions
+  - recency: days since last event, capped at 10
+  - per-song rates: thumbs up, thumbs down, adverts, errors, playlist adds, friend adds (each divided by songs + 1)
+  - intent counts: Downgrade, Submit Downgrade, Upgrade, Help, Settings
+  - account: paid at cutoff, plan changed in the window, days since registration
+- **Never used:** `Cancel` and `Cancellation Confirmation` (the churn event itself), any event at or after the cutoff, gender, location, song and artist names.
+- **All models share the same table.** Only their preprocessing differs:
+  - logistic regression: `log1p` on counts, then `StandardScaler`, inside a Pipeline fitted on training rows only
+  - tree models: raw features, because trees only compare a feature with a split value, so scaling changes nothing
+- **Why:** Keeps the model comparison fair, and gives one feature story to explain. Windows fit in the 10 days of history available at the 11 Oct cutoff.
+- **Checks (notebook 02):**
+  - No missing values.
+  - Labels align with `make_labels`.
+  - One user checked by hand.
+  - The best single-feature AUC is only about 0.65 (activity), so expect modest scores.
+
+---
+
+## 2026-12-05 — Drop `recent_song_share`
+**Status:** Decided (Maxime)
+
+- **Finding:** Its mean is 0.48 at validation vs 0.37 on test, because the 3 days before each cutoff fall on different weekdays (before 20 Nov, a Tuesday, they are Sat–Mon, which includes a weekend). It has almost no signal (AUC 0.52).
+- **Decision:** Removed from `src/features.py`. All remaining windows are 7 days (10 for recency), and each 7-day window contains every weekday once, so they are safe.
+
+---
+
+## 2026-12-05 — Test users are more active than validation users
+**Status:** Open finding
+
+- At 20 Nov, test users play about 40% more songs than eligible users at 10 Nov, and show more Downgrade/Help/Settings visits.
+- Activity goes with churn, so test may hold a higher churn share than validation (4.3%).
+- **To do in notebook 03:** compare the share of predicted churners on validation vs test before trusting the tuned threshold.
