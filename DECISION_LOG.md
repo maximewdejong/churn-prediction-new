@@ -119,3 +119,32 @@ Status is either **Decided** (both partners agree) or **Proposed** (waiting for 
 - At 20 Nov, test users play about 40% more songs than eligible users at 10 Nov, and show more Downgrade/Help/Settings visits.
 - Activity goes with churn, so test may hold a higher churn share than validation (4.3%).
 - **To do in notebook 03:** compare the share of predicted churners on validation vs test before trusting the tuned threshold.
+
+---
+
+## 2026-12-05 — Model selection: two folds over time
+**Status:** Decided (Maxime), Keo to review
+
+- **Decision:**
+  - **Fold A** (train 11 + 21 Oct, check 31 Oct) chooses each model's settings from a small grid.
+  - **Fold B** (train 11 + 21 + 31 Oct, check 10 Nov) compares the chosen models and sets the decision threshold.
+  - **Submission model:** retrained on all four cutoffs with the fold-A settings and the fold-B threshold.
+- **Why:** Choosing settings and the threshold on the same 10 Nov data would make its score too optimistic. Fold A keeps the setting choices away from 10 Nov and gives a check that the threshold transfers.
+- **Models:** all `class_weight="balanced"`. Logistic regression gets `log1p` and `StandardScaler` inside a Pipeline. HistGradientBoosting has early stopping off, because its internal random split would break the time order. XGBoost and CatBoost are not used: HistGradientBoosting did not beat the forest by enough to justify a new library.
+
+| Model (settings from fold A) | BA 10 Nov | AUC | BA with fold-A threshold |
+|---|---|---|---|
+| always no churn | 0.500 | – | – |
+| rule: sessions ≥ 2 | 0.620 | 0.660 | 0.620 |
+| decision tree (depth 5) | 0.640 | 0.677 | 0.614 |
+| random forest (depth 6, min_leaf 20) | 0.646 | 0.691 | 0.644 |
+| **logistic regression (C = 0.01)** | **0.647** | 0.686 | 0.633 |
+| **gradient boosting (100 rounds, 15 leaves)** | **0.649** | 0.691 | 0.649 |
+
+- **Findings:**
+  - All models are within about 1 point, so the limit is the signal in the features, not the algorithm.
+  - Boosting gets worse with more rounds or leaves (it overfits a weak signal).
+  - Logistic regression is our explainable main model, and gradient boosting the best-score model.
+- **Open:**
+  - On test, the share of flagged users is about 1.3 times the validation share (LR 56% vs 42%, boosting 47% vs 36%), consistent with test users being more active. The real test score may differ from validation.
+  - Ideas to improve: longer windows (drop the 11 Oct cutoff to allow 14-day windows), features about each user's longer history.
