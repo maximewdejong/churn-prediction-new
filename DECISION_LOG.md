@@ -68,3 +68,15 @@ Status is either **Decided** (both partners agree) or **Proposed** (waiting for 
 - **Decision:** At each cutoff, keep only users who have at least one event before the cutoff and have **not** cancelled before it.
 - **Why:** Every test user is still active at the 20 Nov cutoff (zero cancellations in test). Users who already left cannot churn again, so keeping them would teach the model a situation it never meets on test.
 - **Open:** None.
+
+---
+
+## 2026-12-05 — Anonymous test id `1261737`: always predict 0
+**Status:** Decided (Maxime), Keo to review
+
+- **Finding:** In test, all 653,681 logged-out and guest events (`auth` = "Logged Out" or "Guest") belong to one id, `1261737`. That is about 15% of test events. It has no gender, both paid and free levels, and pages that never appear in train (`Login`, `Register`, `Submit Registration`). Train has no such events. This id is a bucket for anonymous traffic, not a real user, but it is in the submission file.
+- **Decision:**
+  1. Always predict **0** for `1261737`. An anonymous session cannot visit Cancellation Confirmation, which requires being logged in.
+  2. Leave this id out of feature building and out of any comparison between train and test.
+- **Why:** Its features (650k events, mostly `Home` and `Login`) look nothing like any training user, so a model prediction for it would be meaningless.
+- **Open:** None. It is one row out of 2,904, so its effect on the score is tiny either way.
