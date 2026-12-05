@@ -1,0 +1,70 @@
+# Decision log
+
+One entry per modelling or data decision: what we decided, why, and what is still open.
+Status is either **Decided** (both partners agree) or **Proposed** (waiting for the other partner).
+
+---
+
+## 2026-12-05 — Project setup
+**Status:** Decided (Maxime)
+
+- **Decision:** One GitHub repo (`churn-prediction-new`). Reusable code in `src/*.py`, notebooks numbered `01_`, `02_`, … at the root. Python virtual environment in `.venv/`, with pinned versions in `requirements.txt` (pandas, numpy, pyarrow, scikit-learn, matplotlib, jupyter).
+- **Why:** Small `.py` files merge cleanly between two computers, and pinned versions mean both partners get the same results.
+- **Data is never committed** (`data/` is in `.gitignore`). Each partner keeps a local copy of the Kaggle files.
+- **Open:** Notebook `01_data_exploration.ipynb` imports `src/exploration.py` and `src/labels.py`, which do not exist yet in this repo. They need to be written (or recovered) before the notebook can run.
+
+---
+
+## 2026-12-05 — What the data looks like (facts, not decisions)
+
+- Train: 17.5M events, 19,140 users. Test: 4.4M events, 2,904 users.
+- **Both files cover the same period: 2018-10-01 → 2018-11-20.** The test labels are churn between 20 Nov and 30 Nov, which happens after the data ends.
+- Train has 4,271 cancellations (one per user). **Test has none:** every test user is still active at the 20 Nov cutoff.
+- Cancellations drop on weekends (≈50/day vs ≈100/day on weekdays).
+- Submission: columns `id,target`, one row per test user, 0/1 labels.
+
+---
+
+## 2026-12-05 — Cutoffs: Scheme B (snapshots every 10 days)
+**Status:** Decided (Maxime), Keo to review
+
+- **Problem 1:** The test cutoff is 20 Nov, but train has no events after 20 Nov, so we cannot build a label "churn in the next 10 days" at 20 Nov in train.
+- **Problem 2:** A single cutoff gives only 663 churners (4.3%), which is too few to learn from.
+- **Decision:** Build snapshots. Each row is (user, cutoff). Features use only events before the cutoff, and the label is "visits Cancellation Confirmation in the 10 days after the cutoff".
+  - **Training cutoffs:** 11 Oct, 21 Oct, 31 Oct. Their label windows do not overlap, so **each churner appears exactly once**.
+  - **Validation cutoff:** 10 Nov, the latest cutoff with a full 10-day future window, so it is the closest copy of the test setup. Its label window (10–20 Nov) starts after every training label window ends, so validation is strictly later in time.
+  - **Final model:** retrain on all four cutoffs, then predict test users with features computed up to 20 Nov.
+- **Why Scheme B:** It gives 2,427 training churners instead of 663, about 3.7 times more. The web sources (Sparkify projects, the KKBox competition paper, rolling-window churn papers) use the same snapshot design.
+- **Rejected alternatives:**
+  - Scheme C (every 5 days) gives 4,021 churn rows but only 2,444 different churners, so each churner appears about twice with near-identical features.
+  - Scheme D (daily) gives 19k churn rows, but each churner appears about 7 times, so the dataset looks bigger than it really is. We may test C later as an experiment.
+
+| Set | Cutoffs | Rows | Churn rows | Rate |
+|---|---|---|---|---|
+| Training | 11, 21, 31 Oct | 45,158 | 2,427 | 5.4% |
+| Validation | 10 Nov | 15,276 | 663 | 4.3% |
+
+- **Open:**
+  - The same user can appear at several cutoffs (as a non-churner, then maybe later as a churner). This is not leakage, because validation is later in time, but the report should say so.
+  - The 11 Oct cutoff has only 10 days of history, against 50 days before the 20 Nov test cutoff. Features must use **fixed windows that fit in 10 days** (e.g. "last 7 days", plus a ratio like "last 3 days vs last 7 days"), not "all history". Otherwise the same feature would mean different things at different cutoffs. "Days since registration" is fine, because `registration` is given for every user.
+  - The churn rate falls slightly over time (5.4% in training → 4.3% at validation), so the threshold must be tuned on validation, not on training.
+
+---
+
+## 2026-12-05 — Class imbalance: class weights and a tuned threshold
+**Status:** Decided (Maxime)
+
+- **Decision:**
+  1. Train every model with class weights (`class_weight="balanced"` in scikit-learn, or the equivalent setting in boosting libraries), so a missed churner costs as much in total as all non-churners together.
+  2. Models output a churn probability. We pick the decision threshold that **maximises balanced accuracy on the 10 Nov validation set** and use that threshold for the test submission (0/1 labels).
+- **Why:** Only about 5% of rows are churners. Without weights, a model can score 95% plain accuracy by always saying "no churn", which is worth only 0.5 balanced accuracy. The default 0.5 threshold is not optimal for balanced accuracy.
+- **Open:** When we retrain on all four cutoffs for the final model, we reuse the validation threshold. Optionally we can check that it is stable, e.g. by also tuning it on a 31 Oct validation run.
+
+---
+
+## 2026-12-05 — Users who already churned before the cutoff: drop them
+**Status:** Proposed (Maxime), to confirm with Keo
+
+- **Decision:** At each cutoff, keep only users who have at least one event before the cutoff and have **not** cancelled before it.
+- **Why:** Every test user is still active at the 20 Nov cutoff (zero cancellations in test). Users who already left cannot churn again, so keeping them would teach the model a situation it never meets on test.
+- **Open:** None.

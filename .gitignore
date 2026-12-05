@@ -1,0 +1,12 @@
+# Data files are large and must never be committed
+data/
+*.parquet
+
+# Local environment and editor files
+.venv/
+.ipynb_checkpoints/
+__pycache__/
+.DS_Store
+
+# Personal assistant instructions stay local
+CLAUDE.md
