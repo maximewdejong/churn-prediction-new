@@ -10,3 +10,6 @@ __pycache__/
 
 # Personal assistant instructions stay local
 CLAUDE.md
+
+# Old notebook kept locally until the new 01 is validated
+old_*.ipynb
